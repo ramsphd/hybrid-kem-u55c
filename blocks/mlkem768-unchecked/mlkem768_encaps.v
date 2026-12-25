@@ -1,0 +1,672 @@
+// ML-KEM-768 encapsulation (FIPS 203), Verilog-2001, one job at a time.
+// Input : 148 little-endian 64-bit words of ek, then 4 words of the random message m.
+// Output: 136 words of ciphertext on ct_* (no back-pressure: the consumer must have room),
+//         then `done` with the shared secret. bad_ek = a coefficient of ek was not below q.
+// Research code: no power/EM side-channel protection.
+`default_nettype none
+`ifdef FAULT_INJECT
+  `define FM(site,w) ^ ((f_site==site) ? ({{(w-1){1'b0}},1'b1} << f_bit) : {w{1'b0}})
+`else
+  `define FM(site,w)
+`endif
+module mlkem768_encaps (
+  input  wire         clk, rst,
+  input  wire         in_valid,
+  output wire         in_ready,
+  input  wire [63:0]  in_data,
+  output reg          ct_valid,
+  output reg  [63:0]  ct_data,
+  output reg          done,
+  output wire [255:0] ss,
+  output reg          bad_ek
+`ifdef FAULT_INJECT
+  , input wire [4:0] f_site, input wire [10:0] f_bit
+`endif
+);
+  localparam [11:0] Q = 12'd3329;
+  function [63:0] krc(input [4:0] r); case (r)
+      5'd0: krc = 64'h0000000000000001;
+      5'd1: krc = 64'h0000000000008082;
+      5'd2: krc = 64'h800000000000808a;
+      5'd3: krc = 64'h8000000080008000;
+      5'd4: krc = 64'h000000000000808b;
+      5'd5: krc = 64'h0000000080000001;
+      5'd6: krc = 64'h8000000080008081;
+      5'd7: krc = 64'h8000000000008009;
+      5'd8: krc = 64'h000000000000008a;
+      5'd9: krc = 64'h0000000000000088;
+      5'd10: krc = 64'h0000000080008009;
+      5'd11: krc = 64'h000000008000000a;
+      5'd12: krc = 64'h000000008000808b;
+      5'd13: krc = 64'h800000000000008b;
+      5'd14: krc = 64'h8000000000008089;
+      5'd15: krc = 64'h8000000000008003;
+      5'd16: krc = 64'h8000000000008002;
+      5'd17: krc = 64'h8000000000000080;
+      5'd18: krc = 64'h000000000000800a;
+      5'd19: krc = 64'h800000008000000a;
+      5'd20: krc = 64'h8000000080008081;
+      5'd21: krc = 64'h8000000000008080;
+      5'd22: krc = 64'h0000000080000001;
+      5'd23: krc = 64'h8000000080008008;
+      default: krc = 64'd0; endcase endfunction
+  function [1599:0] kround(input [1599:0] s, input [4:0] r);
+    reg [63:0] a [0:24]; reg [63:0] d [0:24]; reg [63:0] b [0:24]; reg [63:0] c [0:4]; integer x, y;
+    begin
+      for (x=0;x<25;x=x+1) a[x] = s[64*x +: 64];
+      for (x=0;x<5;x=x+1) c[x] = a[x]^a[x+5]^a[x+10]^a[x+15]^a[x+20];
+      for (x=0;x<5;x=x+1) for (y=0;y<5;y=y+1) d[x+5*y] = a[x+5*y] ^ c[(x+4)%5] ^ {c[(x+1)%5][62:0], c[(x+1)%5][63]};
+      b[0] = d[0];
+      b[16] = {d[5][27:0], d[5][63:28]};
+      b[7] = {d[10][60:0], d[10][63:61]};
+      b[23] = {d[15][22:0], d[15][63:23]};
+      b[14] = {d[20][45:0], d[20][63:46]};
+      b[10] = {d[1][62:0], d[1][63:63]};
+      b[1] = {d[6][19:0], d[6][63:20]};
+      b[17] = {d[11][53:0], d[11][63:54]};
+      b[8] = {d[16][18:0], d[16][63:19]};
+      b[24] = {d[21][61:0], d[21][63:62]};
+      b[20] = {d[2][1:0], d[2][63:2]};
+      b[11] = {d[7][57:0], d[7][63:58]};
+      b[2] = {d[12][20:0], d[12][63:21]};
+      b[18] = {d[17][48:0], d[17][63:49]};
+      b[9] = {d[22][2:0], d[22][63:3]};
+      b[5] = {d[3][35:0], d[3][63:36]};
+      b[21] = {d[8][8:0], d[8][63:9]};
+      b[12] = {d[13][38:0], d[13][63:39]};
+      b[3] = {d[18][42:0], d[18][63:43]};
+      b[19] = {d[23][7:0], d[23][63:8]};
+      b[15] = {d[4][36:0], d[4][63:37]};
+      b[6] = {d[9][43:0], d[9][63:44]};
+      b[22] = {d[14][24:0], d[14][63:25]};
+      b[13] = {d[19][55:0], d[19][63:56]};
+      b[4] = {d[24][49:0], d[24][63:50]};
+      for (y=0;y<5;y=y+1) for (x=0;x<5;x=x+1) kround[64*(x+5*y) +: 64] = b[x+5*y] ^ (~b[(x+1)%5+5*y] & b[(x+2)%5+5*y]);
+      kround[63:0] = kround[63:0] ^ krc(r);
+    end
+  endfunction
+  // zeta table; entries 128..255 are halved for the inverse transform
+  function [11:0] zrom(input [7:0] i); case (i)
+      8'd0: zrom = 12'd1;
+      8'd1: zrom = 12'd1729;
+      8'd2: zrom = 12'd2580;
+      8'd3: zrom = 12'd3289;
+      8'd4: zrom = 12'd2642;
+      8'd5: zrom = 12'd630;
+      8'd6: zrom = 12'd1897;
+      8'd7: zrom = 12'd848;
+      8'd8: zrom = 12'd1062;
+      8'd9: zrom = 12'd1919;
+      8'd10: zrom = 12'd193;
+      8'd11: zrom = 12'd797;
+      8'd12: zrom = 12'd2786;
+      8'd13: zrom = 12'd3260;
+      8'd14: zrom = 12'd569;
+      8'd15: zrom = 12'd1746;
+      8'd16: zrom = 12'd296;
+      8'd17: zrom = 12'd2447;
+      8'd18: zrom = 12'd1339;
+      8'd19: zrom = 12'd1476;
+      8'd20: zrom = 12'd3046;
+      8'd21: zrom = 12'd56;
+      8'd22: zrom = 12'd2240;
+      8'd23: zrom = 12'd1333;
+      8'd24: zrom = 12'd1426;
+      8'd25: zrom = 12'd2094;
+      8'd26: zrom = 12'd535;
+      8'd27: zrom = 12'd2882;
+      8'd28: zrom = 12'd2393;
+      8'd29: zrom = 12'd2879;
+      8'd30: zrom = 12'd1974;
+      8'd31: zrom = 12'd821;
+      8'd32: zrom = 12'd289;
+      8'd33: zrom = 12'd331;
+      8'd34: zrom = 12'd3253;
+      8'd35: zrom = 12'd1756;
+      8'd36: zrom = 12'd1197;
+      8'd37: zrom = 12'd2304;
+      8'd38: zrom = 12'd2277;
+      8'd39: zrom = 12'd2055;
+      8'd40: zrom = 12'd650;
+      8'd41: zrom = 12'd1977;
+      8'd42: zrom = 12'd2513;
+      8'd43: zrom = 12'd632;
+      8'd44: zrom = 12'd2865;
+      8'd45: zrom = 12'd33;
+      8'd46: zrom = 12'd1320;
+      8'd47: zrom = 12'd1915;
+      8'd48: zrom = 12'd2319;
+      8'd49: zrom = 12'd1435;
+      8'd50: zrom = 12'd807;
+      8'd51: zrom = 12'd452;
+      8'd52: zrom = 12'd1438;
+      8'd53: zrom = 12'd2868;
+      8'd54: zrom = 12'd1534;
+      8'd55: zrom = 12'd2402;
+      8'd56: zrom = 12'd2647;
+      8'd57: zrom = 12'd2617;
+      8'd58: zrom = 12'd1481;
+      8'd59: zrom = 12'd648;
+      8'd60: zrom = 12'd2474;
+      8'd61: zrom = 12'd3110;
+      8'd62: zrom = 12'd1227;
+      8'd63: zrom = 12'd910;
+      8'd64: zrom = 12'd17;
+      8'd65: zrom = 12'd2761;
+      8'd66: zrom = 12'd583;
+      8'd67: zrom = 12'd2649;
+      8'd68: zrom = 12'd1637;
+      8'd69: zrom = 12'd723;
+      8'd70: zrom = 12'd2288;
+      8'd71: zrom = 12'd1100;
+      8'd72: zrom = 12'd1409;
+      8'd73: zrom = 12'd2662;
+      8'd74: zrom = 12'd3281;
+      8'd75: zrom = 12'd233;
+      8'd76: zrom = 12'd756;
+      8'd77: zrom = 12'd2156;
+      8'd78: zrom = 12'd3015;
+      8'd79: zrom = 12'd3050;
+      8'd80: zrom = 12'd1703;
+      8'd81: zrom = 12'd1651;
+      8'd82: zrom = 12'd2789;
+      8'd83: zrom = 12'd1789;
+      8'd84: zrom = 12'd1847;
+      8'd85: zrom = 12'd952;
+      8'd86: zrom = 12'd1461;
+      8'd87: zrom = 12'd2687;
+      8'd88: zrom = 12'd939;
+      8'd89: zrom = 12'd2308;
+      8'd90: zrom = 12'd2437;
+      8'd91: zrom = 12'd2388;
+      8'd92: zrom = 12'd733;
+      8'd93: zrom = 12'd2337;
+      8'd94: zrom = 12'd268;
+      8'd95: zrom = 12'd641;
+      8'd96: zrom = 12'd1584;
+      8'd97: zrom = 12'd2298;
+      8'd98: zrom = 12'd2037;
+      8'd99: zrom = 12'd3220;
+      8'd100: zrom = 12'd375;
+      8'd101: zrom = 12'd2549;
+      8'd102: zrom = 12'd2090;
+      8'd103: zrom = 12'd1645;
+      8'd104: zrom = 12'd1063;
+      8'd105: zrom = 12'd319;
+      8'd106: zrom = 12'd2773;
+      8'd107: zrom = 12'd757;
+      8'd108: zrom = 12'd2099;
+      8'd109: zrom = 12'd561;
+      8'd110: zrom = 12'd2466;
+      8'd111: zrom = 12'd2594;
+      8'd112: zrom = 12'd2804;
+      8'd113: zrom = 12'd1092;
+      8'd114: zrom = 12'd403;
+      8'd115: zrom = 12'd1026;
+      8'd116: zrom = 12'd1143;
+      8'd117: zrom = 12'd2150;
+      8'd118: zrom = 12'd2775;
+      8'd119: zrom = 12'd886;
+      8'd120: zrom = 12'd1722;
+      8'd121: zrom = 12'd1212;
+      8'd122: zrom = 12'd1874;
+      8'd123: zrom = 12'd1029;
+      8'd124: zrom = 12'd2110;
+      8'd125: zrom = 12'd2935;
+      8'd126: zrom = 12'd885;
+      8'd127: zrom = 12'd2154;
+      8'd128: zrom = 12'd1665;
+      8'd129: zrom = 12'd2529;
+      8'd130: zrom = 12'd1290;
+      8'd131: zrom = 12'd3309;
+      8'd132: zrom = 12'd1321;
+      8'd133: zrom = 12'd315;
+      8'd134: zrom = 12'd2613;
+      8'd135: zrom = 12'd424;
+      8'd136: zrom = 12'd531;
+      8'd137: zrom = 12'd2624;
+      8'd138: zrom = 12'd1761;
+      8'd139: zrom = 12'd2063;
+      8'd140: zrom = 12'd1393;
+      8'd141: zrom = 12'd1630;
+      8'd142: zrom = 12'd1949;
+      8'd143: zrom = 12'd873;
+      8'd144: zrom = 12'd148;
+      8'd145: zrom = 12'd2888;
+      8'd146: zrom = 12'd2334;
+      8'd147: zrom = 12'd738;
+      8'd148: zrom = 12'd1523;
+      8'd149: zrom = 12'd28;
+      8'd150: zrom = 12'd1120;
+      8'd151: zrom = 12'd2331;
+      8'd152: zrom = 12'd713;
+      8'd153: zrom = 12'd1047;
+      8'd154: zrom = 12'd1932;
+      8'd155: zrom = 12'd1441;
+      8'd156: zrom = 12'd2861;
+      8'd157: zrom = 12'd3104;
+      8'd158: zrom = 12'd987;
+      8'd159: zrom = 12'd2075;
+      8'd160: zrom = 12'd1809;
+      8'd161: zrom = 12'd1830;
+      8'd162: zrom = 12'd3291;
+      8'd163: zrom = 12'd878;
+      8'd164: zrom = 12'd2263;
+      8'd165: zrom = 12'd1152;
+      8'd166: zrom = 12'd2803;
+      8'd167: zrom = 12'd2692;
+      8'd168: zrom = 12'd325;
+      8'd169: zrom = 12'd2653;
+      8'd170: zrom = 12'd2921;
+      8'd171: zrom = 12'd316;
+      8'd172: zrom = 12'd3097;
+      8'd173: zrom = 12'd1681;
+      8'd174: zrom = 12'd660;
+      8'd175: zrom = 12'd2622;
+      8'd176: zrom = 12'd2824;
+      8'd177: zrom = 12'd2382;
+      8'd178: zrom = 12'd2068;
+      8'd179: zrom = 12'd226;
+      8'd180: zrom = 12'd719;
+      8'd181: zrom = 12'd1434;
+      8'd182: zrom = 12'd767;
+      8'd183: zrom = 12'd1201;
+      8'd184: zrom = 12'd2988;
+      8'd185: zrom = 12'd2973;
+      8'd186: zrom = 12'd2405;
+      8'd187: zrom = 12'd324;
+      8'd188: zrom = 12'd1237;
+      8'd189: zrom = 12'd1555;
+      8'd190: zrom = 12'd2278;
+      8'd191: zrom = 12'd455;
+      8'd192: zrom = 12'd1673;
+      8'd193: zrom = 12'd3045;
+      8'd194: zrom = 12'd1956;
+      8'd195: zrom = 12'd2989;
+      8'd196: zrom = 12'd2483;
+      8'd197: zrom = 12'd2026;
+      8'd198: zrom = 12'd1144;
+      8'd199: zrom = 12'd550;
+      8'd200: zrom = 12'd2369;
+      8'd201: zrom = 12'd1331;
+      8'd202: zrom = 12'd3305;
+      8'd203: zrom = 12'd1781;
+      8'd204: zrom = 12'd378;
+      8'd205: zrom = 12'd1078;
+      8'd206: zrom = 12'd3172;
+      8'd207: zrom = 12'd1525;
+      8'd208: zrom = 12'd2516;
+      8'd209: zrom = 12'd2490;
+      8'd210: zrom = 12'd3059;
+      8'd211: zrom = 12'd2559;
+      8'd212: zrom = 12'd2588;
+      8'd213: zrom = 12'd476;
+      8'd214: zrom = 12'd2395;
+      8'd215: zrom = 12'd3008;
+      8'd216: zrom = 12'd2134;
+      8'd217: zrom = 12'd1154;
+      8'd218: zrom = 12'd2883;
+      8'd219: zrom = 12'd1194;
+      8'd220: zrom = 12'd2031;
+      8'd221: zrom = 12'd2833;
+      8'd222: zrom = 12'd134;
+      8'd223: zrom = 12'd1985;
+      8'd224: zrom = 12'd792;
+      8'd225: zrom = 12'd1149;
+      8'd226: zrom = 12'd2683;
+      8'd227: zrom = 12'd1610;
+      8'd228: zrom = 12'd1852;
+      8'd229: zrom = 12'd2939;
+      8'd230: zrom = 12'd1045;
+      8'd231: zrom = 12'd2487;
+      8'd232: zrom = 12'd2196;
+      8'd233: zrom = 12'd1824;
+      8'd234: zrom = 12'd3051;
+      8'd235: zrom = 12'd2043;
+      8'd236: zrom = 12'd2714;
+      8'd237: zrom = 12'd1945;
+      8'd238: zrom = 12'd1233;
+      8'd239: zrom = 12'd1297;
+      8'd240: zrom = 12'd1402;
+      8'd241: zrom = 12'd546;
+      8'd242: zrom = 12'd1866;
+      8'd243: zrom = 12'd513;
+      8'd244: zrom = 12'd2236;
+      8'd245: zrom = 12'd1075;
+      8'd246: zrom = 12'd3052;
+      8'd247: zrom = 12'd443;
+      8'd248: zrom = 12'd861;
+      8'd249: zrom = 12'd606;
+      8'd250: zrom = 12'd937;
+      8'd251: zrom = 12'd2179;
+      8'd252: zrom = 12'd1055;
+      8'd253: zrom = 12'd3132;
+      8'd254: zrom = 12'd2107;
+      8'd255: zrom = 12'd1077;
+  endcase endfunction
+
+  // ---------------- main sequence ----------------
+  localparam [2:0] S_LOAD=0, S_NTT=1, S_TY=2, S_MAT=3, S_DRAIN=4, S_INTT=5, S_OUT=6;
+  reg [2:0] ms; reg [6:0] mcnt;
+  reg y_rdy, mat_done, ntt_go, ntt_inv; wire ntt_done; wire out_end;
+  reg [7:0] oc;
+  always @(posedge clk) begin
+    ntt_go <= 1'b0;
+    if (rst) begin ms <= S_LOAD; mcnt <= 0; ntt_inv <= 0; end
+    else case (ms)
+      S_LOAD:  if (y_rdy) begin ms <= S_NTT; ntt_go <= 1; ntt_inv <= 0; end
+      S_NTT:   if (ntt_done) begin ms <= S_TY; mcnt <= 0; end
+      S_TY:    begin mcnt <= mcnt + 7'd1; if (mcnt == 7'd95) begin ms <= S_MAT; mcnt <= 0; end end
+      S_MAT:   if (mat_done) begin ms <= S_DRAIN; mcnt <= 0; end
+      S_DRAIN: begin mcnt <= mcnt + 7'd1; if (mcnt == 7'd24) begin ms <= S_INTT; ntt_go <= 1; ntt_inv <= 1; end end
+      S_INTT:  if (ntt_done) ms <= S_OUT;
+      S_OUT:   if (done) ms <= S_LOAD;
+      default: ms <= S_LOAD;
+    endcase
+  end
+
+  // ---------------- input ----------------
+  reg [7:0] lc; reg [4:0] bi; reg bfull, blast; reg [63:0] bl [0:16]; reg [255:0] mreg, rho; reg [63:0] gh; reg [1:0] gc;
+  reg tw_v; reg [6:0] tw_a, tw_n; reg [95:0] tw_d; wire kabs;
+  reg [95:0] tram [0:127];
+  assign in_ready = (ms == S_LOAD) & (lc != 8'd152) & ~bfull & ~rst;
+  wire acc_in = in_valid & in_ready;
+  integer q0;
+  always @(posedge clk) begin
+    tw_v <= 1'b0;
+    if (rst) begin lc <= 0; bi <= 0; bfull <= 0; blast <= 0; gc <= 0; tw_n <= 0; bad_ek <= 0; end
+    else begin
+      if (kabs) bfull <= 1'b0;
+      if (done) begin lc <= 0; bi <= 0; blast <= 0; gc <= 0; tw_n <= 0; bfull <= 0; end
+      if (acc_in) begin
+        lc <= lc + 8'd1; if (lc == 0) bad_ek <= 1'b0;
+        if (lc < 8'd148) begin
+          bl[bi] <= in_data; bi <= (bi == 5'd16) ? 5'd0 : bi + 5'd1;
+          if (bi == 5'd16 || lc == 8'd147) bfull <= 1'b1;
+          if (lc == 8'd147) blast <= 1'b1;
+        end else mreg <= {in_data, mreg[255:64]};
+        if (lc < 8'd144) begin
+          gc <= (gc == 2'd2) ? 2'd0 : gc + 2'd1; gh <= (gc == 2'd1) ? {32'd0, in_data[63:32]} : in_data;
+          tw_v <= (gc != 2'd0); tw_d <= (gc == 2'd1) ? {in_data[31:0], gh} : {in_data, gh[31:0]};
+        end else if (lc < 8'd148) rho <= {in_data, rho[255:64]};
+      end
+      if (tw_v) begin
+        tw_n <= tw_n + 7'd1;
+        for (q0=0;q0<8;q0=q0+1) if (tw_d[12*q0 +: 12] >= Q) bad_ek <= 1'b1;
+      end
+    end
+    if (tw_v) tram[tw_n] <= tw_d `FM(5'd1,96);
+  end
+
+  // ---------------- Keccak: one round per cycle ----------------
+  localparam [2:0] KH=0, KG=1, KP=2, KX=3, KI=4;
+  reg [2:0] km; reg krun, kfull, hfirst, hlast; reg [4:0] rnd; reg [1599:0] st; reg [255:0] hek, kss, rr;
+  reg [2:0] pn; reg [1:0] xi, xj; reg sdone;
+  reg [1343:0] sq; reg sqv, sqx; reg [2:0] sqid; reg [4:0] sqc; wire sq_take, sq_last;
+  wire sqfree = ~sqv | (sq_take & sq_last);
+  assign ss = kss;
+  reg [1087:0] blk; integer k0;
+  always @* begin
+    for (k0=0;k0<17;k0=k0+1) blk[64*k0 +: 64] = bl[k0];
+    if (blast) begin blk[64*12 +: 64] = 64'h06; blk[64*13 +: 192] = 192'd0; blk[64*16 +: 64] = 64'h8000000000000000; end
+  end
+  function [1599:0] f_prf(input [255:0] r, input [2:0] n); begin
+    f_prf = 1600'd0; f_prf[255:0] = r; f_prf[271:256] = {8'h1f, 5'd0, n}; f_prf[1087] = 1'b1; end endfunction
+  function [1599:0] f_xof(input [255:0] r, input [1:0] i, input [1:0] j); begin
+    f_xof = 1600'd0; f_xof[255:0] = r; f_xof[279:256] = {8'h1f, 6'd0, j, 6'd0, i}; f_xof[1343] = 1'b1; end endfunction
+  wire m_ok = (lc == 8'd152);
+  assign kabs = (km == KH) & ~krun & bfull & ~(kfull & hlast);
+  always @(posedge clk) begin
+    mat_done <= 1'b0;
+    if (sq_take) begin sq <= sqx ? {48'd0, sq[1343:48]} : {64'd0, sq[1343:64]}; sqc <= sqc + 5'd1; if (sq_last) sqv <= 1'b0; end
+    if (krun) begin
+      st <= kround(st, rnd) `FM(5'd2,1600); rnd <= rnd + 5'd1; if (rnd >= 5'd23) begin krun <= 1'b0; kfull <= 1'b1; end
+    end else case (km)
+      KH: if (kfull & hlast) begin
+            if (m_ok) begin hek <= st[255:0]; st <= 1600'd0; st[511:0] <= {st[255:0], mreg}; st[519:512] <= 8'h06; st[575] <= 1'b1;
+              krun <= 1; rnd <= 0; kfull <= 0; km <= KG; end
+          end else if (bfull) begin
+            st <= (hfirst ? 1600'd0 : st) ^ {512'd0, blk}; hfirst <= 0; hlast <= blast; krun <= 1; rnd <= 0; kfull <= 0; end
+      KG: if (kfull) begin kss <= st[255:0]; rr <= st[511:256]; st <= f_prf(st[511:256], 3'd0); pn <= 0; krun <= 1; rnd <= 0; kfull <= 0; km <= KP; end
+      KP: if (kfull & sqfree) begin
+            sq <= st[1343:0]; sqv <= 1; sqx <= 0; sqid <= pn; sqc <= 0; krun <= 1; rnd <= 0; kfull <= 0; pn <= pn + 3'd1;
+            if (pn == 3'd6) begin km <= KX; xi <= 0; xj <= 0; st <= f_xof(rho, 2'd0, 2'd0); end else st <= f_prf(rr, pn + 3'd1);
+          end
+      KX: if (kfull & sqfree & ~sdone) begin sq <= st[1343:0]; sqv <= 1; sqx <= 1; sqc <= 0; krun <= 1; rnd <= 0; kfull <= 0; end
+      default: ;
+    endcase
+    if (km == KX && sdone) begin       // entry complete: drop surplus output, start the next one
+      sqv <= 1'b0; kfull <= 0; rnd <= 0;
+      if (xj == 2'd2 && xi == 2'd2) begin km <= KI; krun <= 0; mat_done <= 1'b1; end
+      else begin krun <= 1; xj <= (xj == 2'd2) ? 2'd0 : xj + 2'd1; xi <= (xj == 2'd2) ? xi + 2'd1 : xi;
+        st <= (xj == 2'd2) ? f_xof(rho, xi + 2'd1, 2'd0) : f_xof(rho, xi, xj + 2'd1); end
+    end
+    if (rst | done) begin km <= KH; krun <= 0; kfull <= 0; hfirst <= 1; hlast <= 0; sqv <= 0; rnd <= 0; end
+  end
+
+  // ---------------- noise sampling: 16 coefficients per cycle ----------------
+  wire nz = sqv & ~sqx;
+  assign sq_take = sqv & (~sqx | (ms == S_MAT));
+  assign sq_last = sqx ? (sqc == 5'd27) : (sqc == 5'd15);
+  function [2:0] cbd(input [3:0] t); cbd = {1'b0,{1'b0,t[0]}+{1'b0,t[1]}} - {1'b0,{1'b0,t[2]}+{1'b0,t[3]}}; endfunction
+  reg nz_v; reg [2:0] nz_id; reg [3:0] nz_k; reg [47:0] nz_e; integer n0;
+  always @(posedge clk) begin
+    nz_v <= nz & ~rst; nz_id <= sqid; nz_k <= sqc[3:0];
+    for (n0=0;n0<16;n0=n0+1) nz_e[3*n0 +: 3] <= cbd(sq[4*n0 +: 4]);
+    y_rdy <= nz_v & (nz_id == 3'd2) & (nz_k == 4'd15) & ~rst;
+  end
+  reg [191:0] nz_q; integer n1;
+  always @* for (n1=0;n1<16;n1=n1+1) nz_q[12*n1 +: 12] = nz_e[3*n1+2] ? Q + {{9{1'b1}}, nz_e[3*n1 +: 3]} : {9'd0, nz_e[3*n1 +: 3]};
+  reg [23:0] er0 [0:63]; reg [23:0] er1 [0:63]; wire [2:0] nz_ei = nz_id - 3'd3;
+  wire [47:0] nz_ef = nz_e `FM(5'd3,48);
+  always @(posedge clk) if (nz_v && nz_id >= 3'd3) begin er0[{nz_ei[1:0], nz_k}] <= nz_ef[23:0]; er1[{nz_ei[1:0], nz_k}] <= nz_ef[47:24]; end
+
+  // ---------------- rejection sampling: 4 candidates per cycle ----------------
+  reg sa_v; reg [47:0] sa_d; reg [3:0] sa_m; reg sb_v; reg [47:0] sb_d; reg [2:0] sb_n; reg [83:0] pb; reg [2:0] pc; reg [4:0] sw;
+  wire [131:0] mg = {48'd0, pb} | ({84'd0, sb_d} << (7'd12 * {4'd0, pc})); wire [3:0] tot = {1'b0, pc} + {1'b0, sb_n};
+  wire emit = sb_v & tot[3] & ~sdone; integer r0; reg [47:0] dn; reg [2:0] dc;
+  always @* begin dn = 48'd0; dc = 3'd0; for (r0=0;r0<4;r0=r0+1) if (sa_m[r0]) begin dn = dn | ({36'd0, sa_d[12*r0 +: 12]} << (7'd12 * {4'd0, dc})); dc = dc + 3'd1; end end
+  reg mf_v; reg [95:0] mf_a; reg [4:0] mf_w; reg [1:0] mf_j, mf_s;
+  reg ty_v; reg [6:0] ty_a; reg [95:0] ty_d;
+  always @(posedge clk) begin
+    sa_v <= sq_take & sqx & ~sdone & ~rst; sa_d <= sq[47:0];
+    for (r0=0;r0<4;r0=r0+1) sa_m[r0] <= sq[12*r0 +: 12] < Q;
+    sb_v <= sa_v & ~sdone & ~rst; sb_d <= dn; sb_n <= dc;
+    sdone <= emit & (sw == 5'd31) & ~rst;
+    if (rst | sdone | done) begin pc <= 0; pb <= 0; sw <= 0; end
+    else if (sb_v) begin pc <= tot[2:0]; pb <= tot[3] ? {48'd0, mg[131:96]} : mg[83:0]; if (emit) sw <= sw + 5'd1; end
+    // multiply-accumulate feed: matrix words from the sampler, or t-hat words from memory
+    ty_v <= (ms == S_TY) & ~rst; ty_a <= mcnt; ty_d <= tram[mcnt];
+    mf_v <= (emit | ty_v) & ~rst; mf_a <= (ty_v ? ty_d : mg[95:0]) `FM(5'd4,96); mf_w <= ty_v ? ty_a[4:0] : sw; mf_j <= ty_v ? ty_a[6:5] : xj; mf_s <= ty_v ? 2'd3 : xi;
+  end
+
+  // ---------------- polynomial memory: 4 polynomials, two banks by address parity ----------------
+  reg [95:0] pm0 [0:63]; reg [95:0] pm1 [0:63]; reg [95:0] yh0 [0:63]; reg [95:0] yh1 [0:63];
+  reg w0e, w1e; reg [5:0] w0a, w1a; reg [95:0] w0d, w1d; reg [5:0] ra0, ra1; reg [95:0] rd0, rd1; reg wy;
+  always @(posedge clk) begin
+    if (w0e) pm0[w0a] <= w0d; if (w1e) pm1[w1a] <= w1d;
+    if (wy) begin yh0[w0a] <= w0d; yh1[w1a] <= w1d; end
+    rd0 <= pm0[ra0]; rd1 <= pm1[ra1];
+  end
+
+  // ---------------- NTT: 8 butterflies, polynomials interleaved layer by layer ----------------
+  reg nr; reg [2:0] nl; reg [1:0] np; reg [3:0] nc; reg [4:0] nd; wire [1:0] npl = ntt_inv ? 2'd3 : 2'd2;
+  wire [2:0] ns = ntt_inv ? 3'd6 - nl : nl;
+  reg [4:0] nw0, nw1; reg [6:0] zb; reg [6:0] zm; integer z0;
+  always @* begin
+    case (ns)
+      3'd0: begin nw0 = {1'b0,nc}; nw1 = {1'b1,nc}; zb = 7'd1; zm = 7'd0; end
+      3'd1: begin nw0 = {nc[3],1'b0,nc[2:0]}; nw1 = {nc[3],1'b1,nc[2:0]}; zb = {5'd0,1'b1,nc[3]}; zm = 7'd1; end
+      3'd2: begin nw0 = {nc[3:2],1'b0,nc[1:0]}; nw1 = {nc[3:2],1'b1,nc[1:0]}; zb = {4'd0,1'b1,nc[3:2]}; zm = 7'd3; end
+      3'd3: begin nw0 = {nc[3:1],1'b0,nc[0]}; nw1 = {nc[3:1],1'b1,nc[0]}; zb = {3'd0,1'b1,nc[3:1]}; zm = 7'd7; end
+      3'd4: begin nw0 = {nc,1'b0}; nw1 = {nc,1'b1}; zb = {2'd0,1'b1,nc}; zm = 7'd15; end
+      3'd5: begin nw0 = {nc,1'b0}; nw1 = {nc,1'b1}; zb = {1'b0,1'b1,nc,1'b0}; zm = 7'd31; end
+      default: begin nw0 = {nc,1'b0}; nw1 = {nc,1'b1}; zb = {1'b1,nc,2'b00}; zm = 7'd63; end
+    endcase
+  end
+  reg n1v, n2v, n3v; reg [4:0] n1w0, n1w1, n2w0, n2w1; reg [2:0] n1s, n2s, n3s; reg [1:0] n1p, n2p; reg [27:0] n1z; reg [47:0] n2z;
+  reg [95:0] n3a, n3b, n3z; reg n1o; reg [4:0] n1ow; reg [1:0] n1op;
+  wire [95:0] n2W0 = (^n2w0) ? rd1 : rd0, n2W1 = (^n2w0) ? rd0 : rd1;
+  wire oi_v; wire [1:0] oi_p; wire [4:0] oi_w;
+  function [27:0] zidx(input [6:0] b, input [6:0] m, input [2:0] s, input inv); reg [6:0] t0,t1,t2,t3; begin
+    t0 = b; t1 = (s == 3'd6) ? b | 7'd1 : b; t2 = (s == 3'd6) ? b | 7'd2 : (s == 3'd5) ? b | 7'd1 : b; t3 = (s == 3'd6) ? b | 7'd3 : t2;
+    zidx = inv ? {t3^m, t2^m, t1^m, t0^m} : {t3,t2,t1,t0}; end endfunction
+  assign ntt_done = (nd == 5'd1);
+  always @(posedge clk) begin
+    if (rst) begin nr <= 0; nd <= 0; nl <= 0; np <= 0; nc <= 0; end
+    else begin
+      if (nd != 0) nd <= nd - 5'd1;
+      if (ntt_go) begin nr <= 1; nl <= 0; np <= 0; nc <= 0; end
+      else if (nr) begin
+        nc <= (nc + 4'd1) `FM(5'd5,4);
+        if (nc == 4'd15) begin np <= np + 2'd1; if (np == npl) begin np <= 0; nl <= nl + 3'd1; if (nl == 3'd6) begin nr <= 0; nd <= 5'd18; end end end
+      end
+    end
+    n1v <= nr & ~rst; n1w0 <= nw0; n1w1 <= nw1; n1s <= ns; n1p <= np; n1z <= zidx(zb, zm, ns, ntt_inv);
+    if (nr) begin ra0 <= {np, (^nw0) ? nw1[4:1] : nw0[4:1]}; ra1 <= {np, (^nw0) ? nw0[4:1] : nw1[4:1]}; end
+    else begin ra0 <= {oi_p, oi_w[4:1]}; ra1 <= {oi_p, oi_w[4:1]}; end
+    n2v <= n1v & ~rst; n2w0 <= n1w0; n2w1 <= n1w1; n2s <= n1s; n2p <= n1p;
+    for (z0=0;z0<4;z0=z0+1) n2z[12*z0 +: 12] <= zrom({ntt_inv, n1z[7*z0 +: 7]});
+    n3v <= n2v & ~rst; n3s <= n2s;
+    for (z0=0;z0<4;z0=z0+1) n3z[24*z0 +: 24] <= {2{n2z[12*z0 +: 12]}};
+    case (n2s)
+      3'd5: begin n3a <= {n2W1[47:0], n2W0[47:0]}; n3b <= {n2W1[95:48], n2W0[95:48]}; end
+      3'd6: begin n3a <= {n2W1[71:48], n2W1[23:0], n2W0[71:48], n2W0[23:0]}; n3b <= {n2W1[95:72], n2W1[47:24], n2W0[95:72], n2W0[47:24]}; end
+      default: begin n3a <= n2W0; n3b <= n2W1; end
+    endcase
+  end
+  wire [95:0] ba, bb; genvar g;
+  generate for (g=0;g<8;g=g+1) begin: bf
+    butterfly u (.clk(clk), .inv(ntt_inv), .a(n3a[12*g +: 12]), .b(n3b[12*g +: 12]), .z(n3z[12*g +: 12]), .x(ba[12*g +: 12]), .y(bb[12*g +: 12]));
+  end endgenerate
+  localparam BL = 11;    // n2 control -> butterfly output
+  reg [BL-1:0] dvv; reg [15*BL-1:0] dcc;
+  always @(posedge clk) begin dvv <= rst ? {BL{1'b0}} : {dvv[BL-2:0], n2v}; dcc <= {dcc[15*BL-16:0], n2p, n2s, n2w0, n2w1}; end
+  wire bv = dvv[BL-1]; wire [1:0] bp; wire [2:0] bs; wire [4:0] bw0, bw1; assign {bp, bs, bw0, bw1} = dcc[15*BL-1 -: 15];
+  reg [95:0] bW0, bW1;
+  always @* case (bs)
+    3'd5: begin bW0 = {bb[47:0], ba[47:0]}; bW1 = {bb[95:48], ba[95:48]}; end
+    3'd6: begin bW0 = {bb[47:24], ba[47:24], bb[23:0], ba[23:0]}; bW1 = {bb[95:72], ba[95:72], bb[71:48], ba[71:48]}; end
+    default: begin bW0 = ba; bW1 = bb; end
+  endcase
+  // memory write port: noise, NTT or accumulated products (never at the same time)
+  wire mr_v; wire [4:0] mr_w; wire [1:0] mr_s; wire [95:0] mr_d;
+  wire nzy = nz_v & (nz_id < 3'd3); wire nzp = ^nz_k;
+  always @(posedge clk) begin
+    w0e <= ~rst & (nzy | bv | (mr_v & ~(^mr_w))); w1e <= ~rst & (nzy | bv | (mr_v & (^mr_w)));
+    wy <= bv & ~ntt_inv & (bs == 3'd6) & ~rst;
+    if (nzy) begin w0a <= {nz_id[1:0], nz_k}; w1a <= {nz_id[1:0], nz_k}; w0d <= nzp ? nz_q[191:96] : nz_q[95:0]; w1d <= nzp ? nz_q[95:0] : nz_q[191:96]; end
+    else if (bv) begin w0a <= {bp, (^bw0) ? bw1[4:1] : bw0[4:1]}; w1a <= {bp, (^bw0) ? bw0[4:1] : bw1[4:1]}; w0d <= ((^bw0) ? bW1 : bW0) `FM(5'd6,96); w1d <= (^bw0) ? bW0 : bW1; end
+    else begin w0a <= {mr_s, mr_w[4:1]}; w1a <= {mr_s, mr_w[4:1]}; w0d <= mr_d; w1d <= mr_d; end
+  end
+
+  // ---------------- multiply-accumulate in the NTT domain: 4 coefficient pairs per cycle ----------------
+  reg m1v; reg [95:0] m1a, m1y0, m1y1; reg [4:0] m1w; reg [1:0] m1j, m1s; reg [47:0] m1g;
+  function [11:0] negq(input [11:0] x); negq = Q - x; endfunction
+  wire [11:0] gz0 = zrom({2'b01, mf_w, 1'b0}), gz1 = zrom({2'b01, mf_w, 1'b1});
+  always @(posedge clk) begin
+    m1v <= mf_v & ~rst; m1a <= mf_a; m1w <= mf_w; m1j <= mf_j; m1s <= mf_s;
+    m1y0 <= yh0[{mf_j, mf_w[4:1]}]; m1y1 <= yh1[{mf_j, mf_w[4:1]}]; m1g <= {negq(gz1), gz1, negq(gz0), gz0};
+  end
+  wire [95:0] m1y = (^m1w) ? m1y1 : m1y0; wire [95:0] mc;
+  generate for (g=0;g<4;g=g+1) begin: bm
+    basemul u (.clk(clk), .a0(m1a[24*g +: 12]), .a1(m1a[24*g+12 +: 12]), .b0(m1y[24*g +: 12]), .b1(m1y[24*g+12 +: 12]), .g(m1g[12*g +: 12]), .c0(mc[24*g +: 12]), .c1(mc[24*g+12 +: 12]));
+  end endgenerate
+  localparam CL = 17;
+  reg [CL-1:0] cv; reg [9*CL-1:0] cc; reg [95:0] ac [0:31]; reg [95:0] acr;
+  always @(posedge clk) begin cv <= rst ? {CL{1'b0}} : {cv[CL-2:0], m1v}; cc <= {cc[9*CL-10:0], m1s, m1j, m1w}; acr <= ac[cc[9*(CL-1)-5 -: 5]]; end
+  wire [1:0] ms_, mj_; wire [4:0] mw_; assign {ms_, mj_, mw_} = cc[9*CL-1 -: 9];
+  reg [95:0] msum; integer a0; reg [12:0] at;
+  always @* for (a0=0;a0<8;a0=a0+1) begin at = {1'b0, mc[12*a0 +: 12]} + ((mj_ == 0) ? 13'd0 : {1'b0, acr[12*a0 +: 12]}); msum[12*a0 +: 12] = (at >= {1'b0,Q}) ? at - {1'b0,Q} : at[11:0]; end
+  reg mrv; reg [4:0] mrw; reg [1:0] mrs; reg [95:0] mrd; reg acw;
+  always @(posedge clk) begin
+    acw <= cv[CL-1]; mrv <= cv[CL-1] & (mj_ == 2'd2) & ~rst; mrw <= mw_; mrs <= ms_; mrd <= msum `FM(5'd7,96);
+    if (acw) ac[mrw] <= mrd;
+  end
+  assign mr_v = mrv; assign mr_w = mrw; assign mr_s = mrs; assign mr_d = mrd;
+
+  // ---------------- add noise and message, compress, pack ----------------
+  reg o0v; reg [2:0] og; reg [1:0] op; reg [4:0] ow;      // u: 4 words every 5 cycles, v: every cycle
+  wire oslot = (op == 2'd3) | (og != 3'd4);
+  assign oi_v = o0v & oslot; assign oi_p = op; assign oi_w = ow;
+  reg o1v, o2v, o3v, o4v, o5v, o6v; reg [1:0] o1p, o2p, o3p, o4p, o5p, o6p; reg [4:0] o1w, o2w;
+  reg [23:0] o2e; reg [95:0] o3x; reg [23:0] o3e; reg [7:0] o3m; reg [103:0] o4s; reg [95:0] o5x; reg [8*11-1:0] o6t; integer p0;
+  wire [95:0] o2x = (^o2w) ? rd1 : rd0;
+  reg [12:0] oa;
+  always @(posedge clk) begin
+    if (rst) begin o0v <= 0; og <= 0; op <= 0; ow <= 0; end
+    else if (ms == S_INTT && ntt_done) begin o0v <= 1; og <= 0; op <= 0; ow <= 0; end
+    else if (o0v) begin
+      og <= (op == 2'd3 || og == 3'd4) ? 3'd0 : og + 3'd1;
+      if (oslot) begin ow <= ow + 5'd1; if (ow == 5'd31) begin op <= op + 2'd1; if (op == 2'd3) o0v <= 0; end end
+    end
+    o1v <= oi_v & ~rst; o1p <= op; o1w <= ow;
+    o2v <= o1v & ~rst; o2p <= o1p; o2w <= o1w; o2e <= o1w[0] ? er1[{o1p, o1w[4:1]}] : er0[{o1p, o1w[4:1]}];
+    o3v <= o2v & ~rst; o3p <= o2p; o3x <= o2x; o3e <= o2e; o3m <= (o2p == 2'd3) ? mreg[{o2w, 3'b000} +: 8] : 8'd0;
+    o4v <= o3v & ~rst; o4p <= o3p; o5v <= o4v & ~rst; o5p <= o4p; o6v <= o5v & ~rst; o6p <= o5p;
+    for (p0=0;p0<8;p0=p0+1) begin
+      // adding q or (q+1)/2 keeps the sum positive and below 2q+3
+      o4s[13*p0 +: 13] <= {1'b0, o3x[12*p0 +: 12]} + {{10{o3e[3*p0+2]}}, o3e[3*p0 +: 3]} + (o3m[p0] ? 13'd1665 : 13'd3329);
+      oa = (o4s[13*p0 +: 13] >= 13'd6658) ? o4s[13*p0 +: 13] - 13'd6658 : (o4s[13*p0 +: 13] >= 13'd3329) ? o4s[13*p0 +: 13] - 13'd3329 : o4s[13*p0 +: 13];
+      o5x[12*p0 +: 12] <= oa[11:0];
+      o6t[11*p0 +: 11] <= (o5p == 2'd3) ? (o5x[12*p0 +: 12] * 32'd315 + 32'd32701) >> 16 : (o5x[12*p0 +: 12] * 32'd161271 + 32'd261911) >> 19;
+    end
+  end
+  reg [79:0] o6d; integer p1;
+  always @* begin o6d = 80'd0; for (p1=0;p1<8;p1=p1+1) if (o6p == 2'd3) o6d[4*p1 +: 4] = o6t[11*p1 +: 4]; else o6d[10*p1 +: 10] = o6t[11*p1 +: 10]; end
+  reg [63:0] gb; reg [2:0] gn; reg [7:0] cn;               // gn: stored bits / 16
+  wire [3:0] gt = {1'b0, gn} + (!o6v ? 4'd0 : (o6p == 2'd3) ? 4'd2 : 4'd5);
+  wire [143:0] gw = {80'd0, gb} | (o6v ? ({64'd0, o6d} << {gn, 4'd0}) : 144'd0); wire gemit = (gt >= 4'd4);
+  always @(posedge clk) begin
+    ct_valid <= 1'b0; done <= 1'b0;
+    if (rst | done) begin gn <= 0; gb <= 0; cn <= 0; end
+    else begin
+      gn <= gemit ? gt - 4'd4 : gt; gb <= gemit ? gw[127:64] : gw[63:0];
+      if (gemit) begin ct_valid <= 1; ct_data <= gw[63:0] `FM(5'd8,64); cn <= cn + 8'd1; if (cn == 8'd135) done <= 1'b1; end
+    end
+  end
+endmodule
+
+// c < 2*3329^2 -> c mod 3329, 5 cycles, no DSP
+module red3329 (input wire clk, input wire [24:0] c, output reg [11:0] r);
+  reg [37:0] s1; reg [31:0] s2; reg [24:0] c1; reg [12:0] c2, qh, cq, m1, d;
+  wire [38:0] pr = {1'b0, s1} - {7'd0, s2};
+  always @(posedge clk) begin
+    s1 <= {1'b0, c, 12'd0} + {3'd0, c, 10'd0}; s2 <= {1'b0, c, 6'd0} + {3'd0, c, 4'd0} + {7'd0, c}; c1 <= c;
+    qh <= pr[36:24]; c2 <= c1[12:0];
+    cq <= c2 - qh; m1 <= {qh[1:0], 11'd0} + {qh[2:0], 10'd0} + {qh[4:0], 8'd0};
+    d <= cq - m1;
+    r <= (d >= 13'd3329) ? d - 13'd3329 : d[11:0];
+  end
+endmodule
+
+// forward: x=a+zb, y=a-zb.  inverse: x=(a+b)/2, y=z(b-a) with halved z.  10 cycles.
+module butterfly (input wire clk, inv, input wire [11:0] a, b, z, output reg [11:0] x, y);
+  localparam [12:0] Q = 13'd3329;
+  wire [12:0] sb = {1'b0,b} - {1'b0,a}; wire [12:0] ab = {1'b0,a} + {1'b0,b};
+  wire [12:0] abr = (ab >= Q) ? ab - Q : ab; wire [12:0] abh = abr[0] ? abr + Q : abr;
+  reg [11:0] m, zz, m2, z2; reg [11:0] u; (* use_dsp = "yes" *) reg [23:0] p; reg [23:0] p2; wire [11:0] t; reg [95:0] ud;
+  red3329 r (.clk(clk), .c({1'b0, p2}), .r(t));
+  wire [11:0] ue = ud[95:84]; wire [12:0] s = {1'b0,ue} + {1'b0,t}; wire [12:0] e = {1'b0,ue} - {1'b0,t};
+  always @(posedge clk) begin
+    m <= inv ? (sb[12] ? sb + Q : sb) : b; zz <= z; u <= inv ? abh[12:1] : a;
+    m2 <= m; z2 <= zz; p <= m2 * z2; p2 <= p; ud <= {ud[83:0], u};
+    x <= inv ? ue : (s >= Q) ? s - Q : s[11:0]; y <= inv ? t : e[12] ? e + Q : e[11:0];
+  end
+endmodule
+
+// (a0+a1X)(b0+b1X) mod X^2-g, 17 cycles
+module basemul (input wire clk, input wire [11:0] a0, a1, b0, b1, g, output wire [11:0] c0, c1);
+  reg [11:0] A0, A1, B0, B1; (* use_dsp = "yes" *) reg [23:0] p00, p11, p01, p10; reg [23:0] q00, q11, q01, q10;
+  wire [11:0] x; reg [11:0] xr, gr; (* use_dsp = "yes" *) reg [23:0] pg; reg [23:0] qg; reg [24:0] s0, s1;
+  reg [12*8-1:0] gd; reg [24*8-1:0] d0; reg [25*8-1:0] d1;
+  red3329 r11 (.clk(clk), .c({1'b0, q11}), .r(x)); red3329 r0 (.clk(clk), .c(s0), .r(c0)); red3329 r1 (.clk(clk), .c(s1), .r(c1));
+  always @(posedge clk) begin
+    A0 <= a0; A1 <= a1; B0 <= b0; B1 <= b1;
+    p00 <= A0*B0; p11 <= A1*B1; p01 <= A0*B1; p10 <= A1*B0; q00 <= p00; q11 <= p11; q01 <= p01; q10 <= p10;
+    gd <= {gd[12*7-1:0], g}; xr <= x; gr <= gd[12*8-1 -: 12]; pg <= xr*gr; qg <= pg;
+    d0 <= {d0[24*7-1:0], q00}; d1 <= {d1[25*7-1:0], {1'b0,q01}+{1'b0,q10}};
+    s0 <= {1'b0, d0[24*8-1 -: 24]} + {1'b0, qg}; s1 <= d1[25*8-1 -: 25];
+  end
+endmodule
+`default_nettype wire

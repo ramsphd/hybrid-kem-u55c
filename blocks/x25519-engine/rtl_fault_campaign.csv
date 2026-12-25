@@ -1,0 +1,15 @@
+site,injected,flagged,no_effect,silent_wrong,leaked,lost
+operand A register,1024,1024,0,0,0,0
+operand C register,1024,1023,1,0,0,0
+pre-adder,1024,1023,1,0,0,0
+DSP product outputs,3072,3070,2,0,0,0
+product sum,1024,1024,0,0,0,0
+first reduction,1024,1018,6,0,0,0
+result register,1024,1024,0,0,0,0
+program counter,1024,1024,0,0,0,0
+repeat counter,1024,102,922,0,0,0
+ladder step counter,1024,903,121,0,0,0
+slot counter,1024,1024,0,0,0,0
+"stored scalar, one copy",1024,3,1021,0,0,0
+decoded instruction,1024,912,112,0,0,0
+"scalar bit select, one copy",1024,916,108,0,0,0

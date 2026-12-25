@@ -1,0 +1,11 @@
+site,injected,B_detected,B_no_effect,B_wrong_released,B_timeout,A_wrong_results,A_runs_disagree,A_wrong_released
+public-key memory write,200,200,0,0,0,200,0,200
+Keccak state,200,200,0,0,0,200,0,200
+multiply-accumulate input,200,200,0,0,0,200,0,200
+NTT/INTT butterfly output,200,200,0,0,0,200,0,200
+accumulated product,200,200,0,0,0,200,0,200
+ciphertext output,200,200,0,0,0,200,0,200
+final adder,200,200,0,0,0,,,
+basemul output,200,200,0,0,0,,,
+compression output,200,200,0,0,0,,,
+DSP product,200,200,0,0,0,,,

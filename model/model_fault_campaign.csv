@@ -1,0 +1,5 @@
+op,n,unprot_wrong,unprot_benign,prot_detected,prot_benign,prot_silent_wrong
+X25519,3000,2980,20,3000,0,0
+ML-KEM-768 encaps,3000,2965,35,2969,31,0
+ML-KEM-768 decaps,3000,2914,86,2926,74,0
+X25519 wrong scalar bit,2000,2000,0,2000,0,0

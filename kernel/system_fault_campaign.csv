@@ -1,0 +1,4 @@
+jobs,returned,released_ok,flagged,wrong_released,released_but_expected_bad,duplicates,faults,cycles,first_result,steady_cycles_per_job,set,period
+80,80,29,51,0,0,0,521,149684,45759,1315.4,mix,300
+512,512,258,254,0,0,0,1782,756996,45771,1391.8,card,400
+512,512,249,263,0,0,0,4847,744714,15471,1427.1,card,150

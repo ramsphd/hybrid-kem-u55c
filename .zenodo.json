@@ -1,0 +1,13 @@
+{
+  "title": "Fail-closed hybrid post-quantum key exchange on the Alveo U55C: RTL, testbenches and fault campaigns",
+  "upload_type": "software",
+  "description": "RTL, Verilator testbenches, fault-injection results, Python reference model and XRT host code for a checked, fail-closed TLS X25519MLKEM768 server engine measured on an AMD Alveo U55C in the ETH Zurich HACC cluster.",
+  "creators": [
+    {
+      "name": "Naidu, Ramasamy S.",
+      "affiliation": "Department of Computer Engineering, King Faisal University"
+    }
+  ],
+  "license": "Apache-2.0",
+  "keywords": ["post-quantum cryptography", "ML-KEM", "X25519", "hybrid key exchange", "fault detection", "FPGA", "TLS"]
+}

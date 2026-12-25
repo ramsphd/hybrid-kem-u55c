@@ -1,0 +1,11 @@
+stage,fault,injected,changed_output,detected,missed
+NTT,one coefficient,3000,3000,3000,0
+NTT,one butterfly (twiddle or multiplier),3000,3000,3000,0
+NTT,"one memory word, 8 coefficients",3000,3000,3000,0
+INTT,one coefficient,3000,3000,3000,0
+INTT,one butterfly (twiddle or multiplier),3000,3000,3000,0
+INTT,"one memory word, 8 coefficients",3000,3000,2999,1
+matrix sampler,one coefficient bit,3000,3000,3000,0
+matrix sampler,two coefficients swapped,3000,3000,3000,0
+matrix sampler,coefficient dropped,3000,2985,2985,0
+matrix sampler,coefficient repeated,3000,3000,3000,0

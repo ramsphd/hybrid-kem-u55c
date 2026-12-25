@@ -1,0 +1,14 @@
+obj_dir/
+out_*/
+_x/
+.ipcache/
+.Xil/
+*.xclbin
+*.xo
+*.log
+*.jou
+*.str
+*.pb
+__pycache__/
+host
+sim
