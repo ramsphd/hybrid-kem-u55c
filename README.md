@@ -2,7 +2,7 @@
 
 RTL, testbenches, fault-injection results and host code for the paper
 *"Fail-closed hybrid post-quantum key exchange at line rate on a datacenter FPGA"*.
-
+(https://zenodo.org/badge/DOI/10.5281/zenodo.25629217.svg)](https://doi.org/10.5281/zenodo.25629217)
 The design is a server engine for the TLS 1.3 hybrid group **X25519MLKEM768**: per handshake it runs one
 ML-KEM-768 encapsulation (FIPS 203) and two X25519 scalar multiplications, checks every stage with low-cost
 algebraic checks (weighted checksums, mod-7 residues, parity, selective duplication, ladder invariants), and
